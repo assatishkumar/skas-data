@@ -1,0 +1,68 @@
+# Docker Compose for development environment
+
+version: '3.8'
+
+services:
+  # Development application with hot reload
+  nse-data-dev:
+    build: 
+      context: .
+      dockerfile: Dockerfile
+      target: builder
+    container_name: nse-data-dev
+    ports:
+      - "8001:8000"
+    environment:
+      - NSE_DB_PATH=/app/data/dev_nse_options.db
+      - NSE_LOG_LEVEL=DEBUG
+      - NSE_LOG_FILE=/app/logs/dev_nse_data.log
+      - NSE_API_HOST=0.0.0.0
+      - NSE_API_PORT=8000
+      - NSE_API_DEBUG=true
+      - NSE_MAX_CONCURRENT=2
+      - NSE_RATE_LIMIT=0.5
+    volumes:
+      # Mount source code for hot reload
+      - ./src:/app/src
+      - ./config:/app/config
+      - ./data:/app/data
+      - ./logs:/app/logs
+      - ./exports:/app/exports
+    networks:
+      - nse_dev_network
+    command: ["python", "-m", "uvicorn", "skas_data.api.app:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+
+  # Development database browser (optional)
+  db-browser:
+    image: coleifer/sqlite-web
+    container_name: nse-db-browser
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/data
+    networks:
+      - nse_dev_network
+    command: ["sqlite_web", "/data/dev_nse_options.db", "--host", "0.0.0.0", "--port", "8080"]
+    profiles:
+      - db-tools
+
+  # Jupyter notebook for data analysis (optional)
+  jupyter:
+    image: jupyter/scipy-notebook:latest
+    container_name: nse-jupyter
+    ports:
+      - "8888:8888"
+    environment:
+      - JUPYTER_ENABLE_LAB=yes
+    volumes:
+      - ./notebooks:/home/jovyan/work
+      - ./data:/home/jovyan/work/data
+      - ./src:/home/jovyan/work/src
+    networks:
+      - nse_dev_network
+    profiles:
+      - analysis
+
+networks:
+  nse_dev_network:
+    driver: bridge

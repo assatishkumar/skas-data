@@ -1,0 +1,159 @@
+# NSE Options Data Management Configuration
+
+# Default configuration
+default:
+  # Database settings
+  database:
+    path: "data/nse_options.db"
+    backup_enabled: true
+    backup_interval_hours: 24
+    max_backups: 7
+    connection_timeout: 30.0
+
+  # Download settings
+  download:
+    max_concurrent: 5
+    rate_limit: 1.0  # requests per second
+    timeout: 30.0
+    retry_attempts: 3
+    retry_delay: 2.0
+    retry_exponential_base: 2.0
+    retry_max_delay: 60.0
+    circuit_breaker_threshold: 5
+    circuit_breaker_timeout: 300.0
+    user_agent: "Mozilla/5.0 (compatible; NSEDataCollector/1.0)"
+
+  # NSE-specific settings
+  nse:
+    # Legacy format (before July 8, 2024)
+    old_base_url: "https://archives.nseindia.com/content/historical/DERIVATIVES"
+    old_data_format: "fo{date}bhav.csv.zip"
+    
+    # UDiFF format (from July 8, 2024 onwards)
+    udiff_base_url: "https://nsearchives.nseindia.com/content/fo"
+    udiff_data_format: "BhavCopy_NSE_FO_0_0_0_{date}_F_0000.csv.zip"
+    udiff_cutoff_date: "2024-07-08"  # Format transition date
+    
+    # Alternative URL patterns for UDiFF fallback
+    udiff_alternative_urls:
+      - "https://nsearchives.nseindia.com/content/derivatives/{filename}"
+      - "https://nsearchives.nseindia.com/archives/fo/mkt/fo{date}.zip"
+      - "https://nsearchives.nseindia.com/content/fo/fo_udiff_{date}.csv.zip"
+    
+    # Common settings
+    supported_instruments:
+      - "OPTIDX"
+      - "OPTSTK"
+    max_history_years: 5
+    trading_hours_start: "09:15"
+    trading_hours_end: "15:30"
+    
+    # Enhanced headers for UDiFF format
+    enhanced_user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
+
+  # Logging settings
+  logging:
+    level: "INFO"
+    format: "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+    date_format: "%Y-%m-%d %H:%M:%S"
+    file_enabled: true
+    file_path: "logs/nse_data.log"
+    file_max_size: "100MB"
+    file_backup_count: 5
+    console_enabled: true
+    json_format: false
+
+  # API settings
+  api:
+    host: "0.0.0.0"
+    port: 8000
+    debug: false
+    title: "NSE Options Data API"
+    description: "API for NSE historical options data management"
+    version: "1.0.0"
+    docs_url: "/docs"
+    redoc_url: "/redoc"
+    cors_origins:
+      - "*"
+    rate_limit_enabled: true
+    rate_limit_requests: 100
+    rate_limit_window: 60
+
+  # Monitoring settings
+  monitoring:
+    enabled: false
+    metrics_port: 9090
+    health_check_interval: 60
+    alert_webhook_url: null
+    prometheus_enabled: false
+    jaeger_enabled: false
+    jaeger_agent_host: "localhost"
+    jaeger_agent_port: 6831
+
+# Development configuration
+dev:
+  database:
+    path: "data/dev_nse_options.db"
+  
+  download:
+    max_concurrent: 2
+    rate_limit: 0.5
+  
+  logging:
+    level: "DEBUG"
+    console_enabled: true
+    json_format: false
+  
+  api:
+    debug: true
+    port: 8001
+  
+  monitoring:
+    enabled: false
+
+# Production configuration
+prod:
+  download:
+    max_concurrent: 10
+    rate_limit: 2.0
+  
+  logging:
+    level: "INFO"
+    console_enabled: true
+    json_format: true
+    file_path: "/var/log/nse_data/app.log"
+  
+  api:
+    debug: false
+    host: "0.0.0.0"
+    port: 8000
+    cors_origins:
+      - "https://yourdomain.com"
+      - "https://api.yourdomain.com"
+  
+  monitoring:
+    enabled: true
+    prometheus_enabled: true
+    health_check_interval: 30
+
+# Testing configuration
+test:
+  database:
+    path: ":memory:"  # In-memory database for tests
+  
+  download:
+    max_concurrent: 1
+    rate_limit: 10.0  # Fast for testing
+    timeout: 10.0
+  
+  logging:
+    level: "DEBUG"
+    console_enabled: false
+    file_enabled: false
+  
+  api:
+    debug: true
+    port: 8002
+  
+  monitoring:
+    enabled: false
