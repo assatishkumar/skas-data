@@ -1,19 +1,25 @@
-"""
-Main entry point for NSE Options Data Management application.
-"""
+import click
+from .cli.commands import options_cli
+from .cli.stocks_commands import stocks_cli, download, history, search
+from .cli.kite_commands import kite_cli
 
-from .cli.commands import cli
+@click.group()
+def main_cli():
+    """SKAS Data Management CLI."""
+    pass
 
+main_cli.add_command(options_cli)
+main_cli.add_command(stocks_cli)
+main_cli.add_command(kite_cli)
 
-def hello_world() -> str:
-    """Return a greeting message."""
-    return "Hello, World!"
-
+# Register stocks commands as top-level commands
+main_cli.add_command(download)
+main_cli.add_command(history)
+main_cli.add_command(search)
 
 def main():
     """Main entry point for CLI application."""
-    cli()
-
+    main_cli()
 
 if __name__ == "__main__":
     main()

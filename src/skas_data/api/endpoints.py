@@ -668,3 +668,23 @@ async def get_strike_analysis(
     
     finally:
         conn.close()
+
+
+# Kite endpoints
+from ..kite_data_collector import KiteDataCollector
+from pydantic import BaseModel
+
+class KiteLoginRequest(BaseModel):
+    request_token: str
+    api_secret: Optional[str] = None
+
+@router.post("/kite/login")
+async def kite_login(request: KiteLoginRequest):
+    """Login to Kite and cache access token."""
+    try:
+        collector = KiteDataCollector()
+        access_token = collector.authenticate(request.request_token, api_secret=request.api_secret)
+        return {"status": "success", "access_token": access_token}
+    except Exception as e:
+        logger.error(f"Kite login error: {e}")
+        raise HTTPException(status_code=400, detail=str(e))

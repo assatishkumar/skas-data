@@ -46,7 +46,7 @@ class CLIContext:
 cli_context = CLIContext()
 
 
-@click.group()
+@click.group(name="options")
 @click.option('--db-path', default="data/nse_options.db", 
               help='Path to DuckDB database file')
 @click.option('--max-concurrent', default=5, 
@@ -55,7 +55,7 @@ cli_context = CLIContext()
               help='Rate limit (requests per second)')
 @click.option('--verbose', '-v', is_flag=True, 
               help='Enable verbose logging')
-def cli(db_path: str, max_concurrent: int, rate_limit: float, verbose: bool):
+def options_cli(db_path: str, max_concurrent: int, rate_limit: float, verbose: bool):
     """NSE Options Data Management CLI."""
     # Setup logging
     log_level = logging.DEBUG if verbose else logging.INFO
@@ -74,7 +74,7 @@ def cli(db_path: str, max_concurrent: int, rate_limit: float, verbose: bool):
     cli_context.get_db_manager()
 
 
-@cli.command()
+@options_cli.command()
 @click.option('--symbols', required=True, 
               help='Comma-separated list of symbols (e.g., NIFTY,BANKNIFTY)')
 @click.option('--start-date', required=True,
@@ -171,7 +171,7 @@ def download(symbols: str, start_date: str, end_date: str, resume: bool,
     asyncio.run(run_download())
 
 
-@cli.command()
+@options_cli.command()
 @click.option('--symbols', required=True,
               help='Comma-separated list of symbols or "ALL"')
 @click.option('--start-date',
@@ -243,7 +243,7 @@ def smart(symbols: str, start_date: str, end_date: str):
     asyncio.run(run_smart_download())
 
 
-@cli.command()
+@options_cli.command()
 @click.option('--date',
               help='Specific date to update (defaults to yesterday)')
 @click.option('--symbols',
@@ -288,7 +288,7 @@ def update(date: str, symbols: str):
     asyncio.run(run_update())
 
 
-@cli.command()
+@options_cli.command()
 def resume():
     """Resume any failed or incomplete downloads."""
     
@@ -315,7 +315,7 @@ def resume():
     asyncio.run(run_resume())
 
 
-@cli.command()
+@options_cli.command()
 @click.option('--symbol', required=True,
               help='Symbol to check coverage for')
 @click.option('--start-date',
@@ -338,7 +338,7 @@ def coverage(symbol: str, start_date: str, end_date: str, show_gaps: bool):
     click.echo(format_coverage_report(report, show_gaps))
 
 
-@cli.command()
+@options_cli.command()
 @click.option('--symbols',
               help='Comma-separated list of symbols or "ALL"')
 @click.option('--max-days', default=365, type=int,
@@ -404,7 +404,7 @@ def fill_gaps(symbols: str, max_days: int):
     asyncio.run(run_fill_gaps())
 
 
-@cli.command()
+@options_cli.command()
 @click.option('--date',
               help='Specific date to validate')
 @click.option('--symbols',
@@ -494,7 +494,7 @@ def validate(date: str, symbols: str):
         conn.close()
 
 
-@cli.command()
+@options_cli.command()
 def status():
     """Show overall system status and statistics."""
     db_manager = cli_context.get_db_manager()
@@ -563,7 +563,7 @@ def status():
         conn.close()
 
 
-@cli.command()
+@options_cli.command()
 @click.option('--symbol', required=True,
               help='Symbol to export data for')
 @click.option('--start-date', required=True,
@@ -625,4 +625,4 @@ def export(symbol: str, start_date: str, end_date: str, output: str, file_format
 
 
 if __name__ == '__main__':
-    cli()
+    options_cli()

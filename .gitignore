@@ -149,3 +149,4 @@ Thumbs.db
 *.db
 data/*.db
 nse_options.db
+.kite_session.json

@@ -10,12 +10,12 @@ from datetime import timedelta, date
 
 @dataclass
 class DatabaseConfig:
-    """Database configuration settings."""
+    """Database configuration."""
     path: str = "data/nse_options.db"
-    backup_enabled: bool = True
-    backup_interval_hours: int = 24
-    max_backups: int = 7
-    connection_timeout: float = 30.0
+    stocks_path: str = "data/stocks_data.db"
+    backup_enabled: bool = False
+    backup_path: str = "data/backups"
+    backup_retention_days: int = 7
     
     @classmethod
     def from_dict(cls, data: dict) -> 'DatabaseConfig':
@@ -24,17 +24,17 @@ class DatabaseConfig:
 
 @dataclass
 class DownloadConfig:
-    """Download configuration settings."""
+    """Download configuration."""
     max_concurrent: int = 5
-    rate_limit: float = 1.0  # requests per second
+    rate_limit: float = 1.0
     timeout: float = 30.0
     retry_attempts: int = 3
-    retry_delay: float = 2.0
+    retry_delay: float = 1.0
     retry_exponential_base: float = 2.0
     retry_max_delay: float = 60.0
     circuit_breaker_threshold: int = 5
-    circuit_breaker_timeout: float = 300.0
-    user_agent: str = "Mozilla/5.0 (compatible; NSEDataCollector/1.0)"
+    circuit_breaker_timeout: float = 60.0
+    user_agent: str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
     
     @classmethod
     def from_dict(cls, data: dict) -> 'DownloadConfig':
@@ -146,6 +146,21 @@ class MonitoringConfig:
         return cls(**{k: v for k, v in data.items() if k in cls.__annotations__})
 
 
+@dataclass
+class KiteConfig:
+    """Zerodha Kite API configuration."""
+    api_key: Optional[str] = None
+    api_secret: Optional[str] = None
+    access_token: Optional[str] = None
+    request_timeout: float = 7.0
+    pool_size: int = 10
+    debug: bool = False
+    
+    @classmethod
+    def from_dict(cls, data: dict) -> 'KiteConfig':
+        return cls(**{k: v for k, v in data.items() if k in cls.__annotations__})
+
+
 class Settings:
     """Main settings class that loads configuration from files and environment."""
     
@@ -174,6 +189,9 @@ class Settings:
         )
         self.monitoring = MonitoringConfig.from_dict(
             self._get_section("monitoring", {})
+        )
+        self.kite = KiteConfig.from_dict(
+            self._get_section("kite", {})
         )
         
         # Apply environment variable overrides
@@ -231,6 +249,9 @@ class Settings:
         # Database overrides
         if db_path := os.getenv("NSE_DB_PATH"):
             self.database.path = db_path
+            
+        if stocks_db_path := os.getenv("NSE_STOCKS_DB_PATH"):
+            self.database.stocks_path = stocks_db_path
         
         # Download overrides
         if max_concurrent := os.getenv("NSE_MAX_CONCURRENT"):
@@ -268,6 +289,16 @@ class Settings:
         
         if webhook_url := os.getenv("NSE_ALERT_WEBHOOK_URL"):
             self.monitoring.alert_webhook_url = webhook_url
+
+        # Kite overrides
+        if kite_api_key := os.getenv("KITE_API_KEY"):
+            self.kite.api_key = kite_api_key
+        
+        if kite_api_secret := os.getenv("KITE_API_SECRET"):
+            self.kite.api_secret = kite_api_secret
+            
+        if kite_access_token := os.getenv("KITE_ACCESS_TOKEN"):
+            self.kite.access_token = kite_access_token
     
     def get_database_url(self) -> str:
         """Get complete database URL/path."""
@@ -403,6 +434,14 @@ class Settings:
                 "jaeger_enabled": self.monitoring.jaeger_enabled,
                 "jaeger_agent_host": self.monitoring.jaeger_agent_host,
                 "jaeger_agent_port": self.monitoring.jaeger_agent_port
+            },
+            "kite": {
+                "api_key": self.kite.api_key,
+                "api_secret": self.kite.api_secret,
+                "access_token": self.kite.access_token,
+                "request_timeout": self.kite.request_timeout,
+                "pool_size": self.kite.pool_size,
+                "debug": self.kite.debug
             }
         }
         

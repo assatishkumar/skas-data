@@ -30,7 +30,8 @@ dependencies = [
     "click>=8.0.0",
     "pyyaml>=6.0",
     "fastapi>=0.100.0",
-    "uvicorn>=0.22.0"
+    "uvicorn>=0.22.0",
+    "kiteconnect>=3.9.0"
 ]
 
 [project.optional-dependencies]
@@ -46,7 +47,7 @@ dev = [
 ]
 
 [project.scripts]
-nse-data = "skas_data.main:main"
+skas-data = "skas_data.main:main"
 
 [project.urls]
 Homepage = "https://github.com/yourusername/skas-data"
