@@ -10,6 +10,11 @@ default:
     max_backups: 7
     connection_timeout: 30.0
 
+  # Kite API settings
+  kite:
+    api_key: "***REMOVED***"
+    api_secret: "***REMOVED***"
+
   # Download settings
   download:
     max_concurrent: 5

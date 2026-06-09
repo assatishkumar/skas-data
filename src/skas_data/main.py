@@ -1,6 +1,6 @@
 import click
 from .cli.commands import options_cli
-from .cli.stocks_commands import stocks_cli, download, history, search
+from .cli.stocks_commands import stocks_cli, download, history, search, price, list as list_cmd, refresh
 from .cli.kite_commands import kite_cli
 
 @click.group()
@@ -16,6 +16,9 @@ main_cli.add_command(kite_cli)
 main_cli.add_command(download)
 main_cli.add_command(history)
 main_cli.add_command(search)
+main_cli.add_command(price)
+main_cli.add_command(list_cmd, name="list")
+main_cli.add_command(refresh)
 
 def main():
     """Main entry point for CLI application."""

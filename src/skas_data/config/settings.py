@@ -11,10 +11,10 @@ from datetime import timedelta, date
 @dataclass
 class DatabaseConfig:
     """Database configuration."""
-    path: str = "data/nse_options.db"
-    stocks_path: str = "data/stocks_data.db"
+    path: str = str(Path.home() / ".skas_data" / "data" / "nse_options.db")
+    stocks_path: str = str(Path.home() / ".skas_data" / "data" / "stocks_data.db")
     backup_enabled: bool = False
-    backup_path: str = "data/backups"
+    backup_path: str = str(Path.home() / ".skas_data" / "data" / "backups")
     backup_retention_days: int = 7
     
     @classmethod
@@ -95,7 +95,7 @@ class LoggingConfig:
     format: str = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
     date_format: str = "%Y-%m-%d %H:%M:%S"
     file_enabled: bool = True
-    file_path: str = "logs/nse_data.log"
+    file_path: str = str(Path.home() / ".skas_data" / "logs" / "nse_data.log")
     file_max_size: str = "100MB"
     file_backup_count: int = 5
     console_enabled: bool = True
