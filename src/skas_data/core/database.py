@@ -76,6 +76,28 @@ class DatabaseManager:
                 )
             ''')
             
+            # Index/stock FUTURES table. Futures have no strike/right, so they need a
+            # separate schema from options_data (whose PK includes strike_price/option_type).
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS futures_data (
+                    trade_date DATE NOT NULL,
+                    symbol VARCHAR(20) NOT NULL,
+                    expiry_date DATE NOT NULL,
+                    open REAL,
+                    high REAL,
+                    low REAL,
+                    close REAL,
+                    settle_price REAL,
+                    contracts INTEGER,
+                    value_in_lakh REAL,
+                    open_interest INTEGER,
+                    change_in_oi INTEGER,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (symbol, expiry_date, trade_date)
+                )
+            ''')
+
             # Data coverage tracking table
             cursor.execute('''
                 CREATE TABLE IF NOT EXISTS data_coverage (
@@ -135,6 +157,7 @@ class DatabaseManager:
             # Create indexes for performance
             cursor.execute('CREATE INDEX IF NOT EXISTS idx_options_symbol_date ON options_data(symbol, trade_date)')
             cursor.execute('CREATE INDEX IF NOT EXISTS idx_options_expiry ON options_data(expiry_date)')
+            cursor.execute('CREATE INDEX IF NOT EXISTS idx_futures_symbol_date ON futures_data(symbol, trade_date)')
             cursor.execute('CREATE INDEX IF NOT EXISTS idx_coverage_symbol ON data_coverage(symbol)')
             cursor.execute('CREATE INDEX IF NOT EXISTS idx_download_status ON download_status(status, symbol)')
             cursor.execute('CREATE INDEX IF NOT EXISTS idx_metadata_symbol_date ON data_metadata(symbol, trade_date)')
@@ -390,16 +413,238 @@ class DatabaseManager:
         conn = self.get_connection()
         try:
             validation_errors_json = json.dumps(validation_errors) if validation_errors else None
-            
+
             # Use sequence for ID generation in DuckDB
             conn.execute('''
-                INSERT INTO data_metadata 
-                (id, symbol, trade_date, source_url, file_hash, record_count, 
+                INSERT INTO data_metadata
+                (id, symbol, trade_date, source_url, file_hash, record_count,
                  validation_status, validation_errors, data_quality_score)
                 VALUES (nextval('data_metadata_id_seq'), ?, ?, ?, ?, ?, ?, ?, ?)
             ''', [symbol, trade_date, source_url, file_hash, record_count,
                   validation_status, validation_errors_json, data_quality_score])
-            
+
             conn.commit()
+        finally:
+            self._close_connection(conn)
+
+    # ---------------------------------------------------------------- options I/O
+    # Columns persisted in options_data (in PK + payload order).
+    _OPTION_COLS = [
+        "trade_date", "symbol", "expiry_date", "strike_price", "option_type",
+        "open", "high", "low", "close", "ltp", "settle_price",
+        "contracts", "value_in_lakh", "open_interest", "change_in_oi",
+    ]
+
+    def save_options(self, df) -> int:
+        """Upsert option rows into options_data; returns the number of rows written.
+
+        Accepts a DataFrame whose columns match _OPTION_COLS (a ``date`` column is
+        accepted as an alias for ``trade_date``). Upsert is keyed on the table PK
+        (symbol, expiry_date, strike_price, option_type, trade_date) via DuckDB's
+        INSERT OR REPLACE, so re-collecting a date is idempotent.
+        """
+        if df is None or len(df) == 0:
+            return 0
+        df = df.rename(columns={"date": "trade_date"}) if "trade_date" not in df.columns else df
+        missing = [c for c in self._OPTION_COLS if c not in df.columns]
+        if missing:
+            raise ValueError(f"save_options missing columns: {missing}")
+        payload = df[self._OPTION_COLS]
+        cols = ", ".join(self._OPTION_COLS)
+        conn = self.get_connection()
+        try:
+            conn.register("_opt_tmp", payload)
+            conn.execute(
+                f"INSERT OR REPLACE INTO options_data ({cols}) SELECT {cols} FROM _opt_tmp"
+            )
+            conn.unregister("_opt_tmp")
+            conn.commit()
+            return len(payload)
+        finally:
+            self._close_connection(conn)
+
+    def get_option_chain(self, symbol: str, on_date: date, expiry: date = None):
+        """All contracts for ``symbol`` on ``on_date`` (optionally one expiry), as a DataFrame."""
+        conn = self.get_connection()
+        try:
+            sql = "SELECT * FROM options_data WHERE symbol = ? AND trade_date = ?"
+            params: list = [symbol.upper(), on_date]
+            if expiry is not None:
+                sql += " AND expiry_date = ?"
+                params.append(expiry)
+            sql += " ORDER BY expiry_date, strike_price, option_type"
+            return conn.execute(sql, params).df()
+        finally:
+            self._close_connection(conn)
+
+    def get_option_series(self, symbol: str, expiry: date, strike: float, option_type: str,
+                          start_date: date = None, end_date: date = None):
+        """Daily series for one option contract, as a DataFrame ordered by trade_date."""
+        conn = self.get_connection()
+        try:
+            sql = ("SELECT * FROM options_data WHERE symbol = ? AND expiry_date = ? "
+                   "AND strike_price = ? AND option_type = ?")
+            params: list = [symbol.upper(), expiry, float(strike), option_type.upper()]
+            if start_date is not None:
+                sql += " AND trade_date >= ?"
+                params.append(start_date)
+            if end_date is not None:
+                sql += " AND trade_date <= ?"
+                params.append(end_date)
+            sql += " ORDER BY trade_date"
+            return conn.execute(sql, params).df()
+        finally:
+            self._close_connection(conn)
+
+    def list_option_expiries(self, symbol: str, on_date: date = None) -> List[date]:
+        """Distinct expiries for ``symbol`` (that traded on ``on_date`` if given)."""
+        conn = self.get_connection()
+        try:
+            if on_date is not None:
+                rows = conn.execute(
+                    "SELECT DISTINCT expiry_date FROM options_data WHERE symbol = ? AND trade_date = ? ORDER BY expiry_date",
+                    [symbol.upper(), on_date],
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT DISTINCT expiry_date FROM options_data WHERE symbol = ? ORDER BY expiry_date",
+                    [symbol.upper()],
+                ).fetchall()
+            return [r[0] for r in rows]
+        finally:
+            self._close_connection(conn)
+
+    def options_coverage(self, symbol: str) -> Dict[str, Any]:
+        """Coverage summary for an options underlying: date range, row + trading-day counts."""
+        conn = self.get_connection()
+        try:
+            row = conn.execute(
+                "SELECT MIN(trade_date), MAX(trade_date), COUNT(*), COUNT(DISTINCT trade_date) "
+                "FROM options_data WHERE symbol = ?",
+                [symbol.upper()],
+            ).fetchone()
+            return {
+                "symbol": symbol.upper(),
+                "start_date": row[0],
+                "end_date": row[1],
+                "total_records": row[2] or 0,
+                "trading_days": row[3] or 0,
+            }
+        finally:
+            self._close_connection(conn)
+
+    # ---------------------------------------------------------------- futures I/O
+    # Columns persisted in futures_data (PK + payload order; no strike/option_type).
+    _FUTURE_COLS = [
+        "trade_date", "symbol", "expiry_date",
+        "open", "high", "low", "close", "settle_price",
+        "contracts", "value_in_lakh", "open_interest", "change_in_oi",
+    ]
+
+    def save_futures(self, df) -> int:
+        """Upsert futures rows into futures_data; returns the number of rows written.
+
+        Mirrors ``save_options``: accepts a ``date`` column as an alias for
+        ``trade_date`` and upserts on the PK (symbol, expiry_date, trade_date) via
+        INSERT OR REPLACE, so re-collecting a date is idempotent.
+        """
+        if df is None or len(df) == 0:
+            return 0
+        df = df.rename(columns={"date": "trade_date"}) if "trade_date" not in df.columns else df
+        missing = [c for c in self._FUTURE_COLS if c not in df.columns]
+        if missing:
+            raise ValueError(f"save_futures missing columns: {missing}")
+        payload = df[self._FUTURE_COLS]
+        cols = ", ".join(self._FUTURE_COLS)
+        conn = self.get_connection()
+        try:
+            conn.register("_fut_tmp", payload)
+            conn.execute(
+                f"INSERT OR REPLACE INTO futures_data ({cols}) SELECT {cols} FROM _fut_tmp"
+            )
+            conn.unregister("_fut_tmp")
+            conn.commit()
+            return len(payload)
+        finally:
+            self._close_connection(conn)
+
+    def get_future_series(self, symbol: str, expiry: date = None,
+                          start_date: date = None, end_date: date = None):
+        """Daily futures series for ``symbol`` as a DataFrame ordered by trade_date.
+
+        With ``expiry`` → that single contract. Without ``expiry`` → a *front-month
+        continuous* series: one row per trade_date, taking the nearest not-yet-expired
+        contract (the natural line to chart).
+        """
+        conn = self.get_connection()
+        try:
+            params: list = [symbol.upper()]
+            if expiry is not None:
+                sql = "SELECT * FROM futures_data WHERE symbol = ? AND expiry_date = ?"
+                params.append(expiry)
+                if start_date is not None:
+                    sql += " AND trade_date >= ?"; params.append(start_date)
+                if end_date is not None:
+                    sql += " AND trade_date <= ?"; params.append(end_date)
+                sql += " ORDER BY trade_date"
+            else:
+                where = "symbol = ? AND expiry_date >= trade_date"
+                if start_date is not None:
+                    where += " AND trade_date >= ?"; params.append(start_date)
+                if end_date is not None:
+                    where += " AND trade_date <= ?"; params.append(end_date)
+                sql = (
+                    "SELECT * EXCLUDE (rn) FROM ("
+                    "  SELECT *, ROW_NUMBER() OVER (PARTITION BY trade_date ORDER BY expiry_date) rn"
+                    f"  FROM futures_data WHERE {where}"
+                    ") WHERE rn = 1 ORDER BY trade_date"
+                )
+            return conn.execute(sql, params).df()
+        finally:
+            self._close_connection(conn)
+
+    def list_future_underlyings(self) -> List[str]:
+        """Symbols present in the futures store."""
+        conn = self.get_connection()
+        try:
+            rows = conn.execute("SELECT DISTINCT symbol FROM futures_data ORDER BY symbol").fetchall()
+            return [r[0] for r in rows]
+        finally:
+            self._close_connection(conn)
+
+    def list_future_expiries(self, symbol: str, on_date: date = None) -> List[date]:
+        """Distinct futures expiries for ``symbol`` (trading on ``on_date`` if given)."""
+        conn = self.get_connection()
+        try:
+            if on_date is not None:
+                rows = conn.execute(
+                    "SELECT DISTINCT expiry_date FROM futures_data WHERE symbol = ? AND trade_date = ? ORDER BY expiry_date",
+                    [symbol.upper(), on_date],
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT DISTINCT expiry_date FROM futures_data WHERE symbol = ? ORDER BY expiry_date",
+                    [symbol.upper()],
+                ).fetchall()
+            return [r[0] for r in rows]
+        finally:
+            self._close_connection(conn)
+
+    def futures_coverage(self, symbol: str) -> Dict[str, Any]:
+        """Coverage summary for a futures underlying: date range, row + trading-day counts."""
+        conn = self.get_connection()
+        try:
+            row = conn.execute(
+                "SELECT MIN(trade_date), MAX(trade_date), COUNT(*), COUNT(DISTINCT trade_date) "
+                "FROM futures_data WHERE symbol = ?",
+                [symbol.upper()],
+            ).fetchone()
+            return {
+                "symbol": symbol.upper(),
+                "start_date": row[0],
+                "end_date": row[1],
+                "total_records": row[2] or 0,
+                "trading_days": row[3] or 0,
+            }
         finally:
             self._close_connection(conn)

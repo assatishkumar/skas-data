@@ -206,39 +206,43 @@ class KiteProvider(DataProvider):
         self.kite.set_access_token(access_token)
         self.save_session(access_token, api_key=self.api_key)
 
-    def get_instrument_token(self, symbol: str, exchange: str = "NSE") -> Optional[int]:
-        """Get instrument token for a symbol."""
+    def _instruments(self, exchange: str = "NSE") -> List[Dict[str, Any]]:
+        """Instrument dump for an exchange, cached PER exchange (NSE/MCX/… don't collide)."""
         if not hasattr(self, '_instruments_cache'):
-            logger.info("Fetching instruments list...")
-            self._instruments_cache = self.kite.instruments(exchange)
-            
-        for instrument in self._instruments_cache:
+            self._instruments_cache: Dict[str, List[Dict[str, Any]]] = {}
+        if exchange not in self._instruments_cache:
+            logger.info(f"Fetching instruments list for {exchange}...")
+            self._instruments_cache[exchange] = self.kite.instruments(exchange)
+        return self._instruments_cache[exchange]
+
+    def get_instrument_token(self, symbol: str, exchange: str = "NSE") -> Optional[int]:
+        """Get instrument token for a symbol on an exchange."""
+        for instrument in self._instruments(exchange):
             if instrument['tradingsymbol'] == symbol:
                 return instrument['instrument_token']
         return None
 
-    def fetch_historical(self, symbol: str, start_date: date, end_date: date, 
-                        interval: str = "day", asset_type: str = "stock") -> pd.DataFrame:
-        """Fetch historical data for a symbol."""
+    def fetch_historical(self, symbol: str, start_date: date, end_date: date,
+                        interval: str = "day", asset_type: str = "stock",
+                        exchange: str = "NSE", continuous: bool = False) -> pd.DataFrame:
+        """Fetch historical OHLC for a symbol on an exchange (NSE default; MCX for commodities).
+
+        ``continuous=True`` asks Kite to stitch a continuous futures series across rolls
+        (only meaningful for a futures instrument token).
+        """
         if not self.kite:
              raise ValueError("Kite client not initialized")
-             
-        exchange = "NSE"
-        if asset_type == "mf":
-            # Assuming standard historical API works for MF if we have the token
-            # But usually MF is different. For now, let's stick to NSE logic or skip if unsure.
-            pass
 
         token = self.get_instrument_token(symbol, exchange)
         if not token:
-            logger.error(f"Instrument token not found for {symbol}")
+            logger.error(f"Instrument token not found for {symbol} on {exchange}")
             return pd.DataFrame()
 
-        logger.info(f"Fetching data for {symbol} ({token}) from {start_date} to {end_date}")
-        
+        logger.info(f"Fetching data for {exchange}:{symbol} ({token}) from {start_date} to {end_date}")
+
         all_records = []
         current_start = start_date
-        
+
         chunk_days = 1800
         if interval == "minute":
             chunk_days = 60
@@ -246,57 +250,57 @@ class KiteProvider(DataProvider):
             chunk_days = 100
         elif interval in ["30minute", "60minute"]:
             chunk_days = 365
-            
+
         while current_start <= end_date:
             current_end = min(current_start + timedelta(days=chunk_days), end_date)
-            
+
             try:
                 logger.debug(f"Fetching chunk: {current_start} to {current_end}")
                 chunk_records = self.kite.historical_data(
-                    token, 
-                    current_start, 
-                    current_end, 
-                    interval, 
-                    continuous=False, 
+                    token,
+                    current_start,
+                    current_end,
+                    interval,
+                    continuous=continuous,
                     oi=True
                 )
                 all_records.extend(chunk_records)
             except Exception as e:
                 logger.error(f"Failed to fetch chunk {current_start} to {current_end}: {e}")
                 raise e
-                
+
             current_start = current_end + timedelta(days=1)
-        
+
         df = pd.DataFrame(all_records)
         if df.empty:
             return df
-            
+
         df['symbol'] = symbol
         df['date'] = pd.to_datetime(df['date']).dt.date
-        
+
         return df
 
-    def get_quote(self, symbols: List[str]) -> Dict[str, Any]:
-        """Get live quotes for a list of symbols."""
+    def get_quote(self, symbols: List[str], exchange: str = "NSE") -> Dict[str, Any]:
+        """Get live quotes for a list of symbols (prefix unqualified ones with ``exchange``)."""
         if not self.kite:
              raise ValueError("Kite client not initialized")
-             
+
         formatted_symbols = []
         for s in symbols:
             if ":" in s:
                 formatted_symbols.append(s)
             else:
-                formatted_symbols.append(f"NSE:{s}")
-                
+                formatted_symbols.append(f"{exchange}:{s}")
+
         return self.kite.quote(formatted_symbols)
 
     def search_instruments(self, query: str, exchange: str = "NSE") -> List[Dict[str, Any]]:
         """Search for instruments matching the query."""
         if not self.kite:
              raise ValueError("Kite client not initialized")
-             
-        instruments = self.kite.instruments(exchange)
-        
+
+        instruments = self._instruments(exchange)
+
         results = []
         query = query.upper()
         

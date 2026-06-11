@@ -30,43 +30,17 @@ class NSEOptionsDataCollector:
         }
         
         self.setup_database()
-    
+
     def setup_database(self):
-        """Create database tables for storing options data"""
-        conn = duckdb.connect(self.db_path)
-        cursor = conn.cursor()
-        
-        # Create options data table
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS options_data (
-                date DATE,
-                symbol VARCHAR(20),
-                expiry_date DATE,
-                strike_price REAL,
-                option_type VARCHAR(2),
-                open REAL,
-                high REAL,
-                low REAL,
-                close REAL,
-                ltp REAL,
-                settle_price REAL,
-                contracts INTEGER,
-                value_in_lakh REAL,
-                open_interest INTEGER,
-                change_in_oi INTEGER,
-                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
-                PRIMARY KEY (date, symbol, expiry_date, strike_price, option_type)
-            )
-        ''')
-        
-        # Create index for faster queries
-        cursor.execute('''
-            CREATE INDEX IF NOT EXISTS idx_symbol_date 
-            ON options_data(symbol, date)
-        ''')
-        
-        conn.commit()
-        conn.close()
+        """Ensure the canonical options schema exists.
+
+        The canonical ``options_data`` schema (keyed on trade_date) is owned by
+        ``core.database.DatabaseManager`` — delegate to it so the collector and the
+        store never disagree on column names. The collector itself only downloads
+        and parses; saves are routed through DatabaseManager.save_options.
+        """
+        from .core.database import DatabaseManager
+        DatabaseManager(self.db_path)  # idempotent: creates schema if absent
     
     def get_download_urls(self, trade_date: date_obj) -> List[str]:
         """
@@ -150,41 +124,93 @@ class NSEOptionsDataCollector:
         
         return None
     
+    # Target schema columns (match core.database.options_data payload).
+    _OUT_COLUMNS = ['date', 'symbol', 'expiry_date', 'strike_price', 'option_type',
+                    'open', 'high', 'low', 'close', 'ltp', 'settle_price',
+                    'contracts', 'value_in_lakh', 'open_interest', 'change_in_oi']
+
     def process_options_data(self, df: pd.DataFrame, date: datetime) -> pd.DataFrame:
-        """Filter and process only options data from bhav copy"""
-        # Filter only options contracts (OPTIDX and OPTSTK)
-        options_df = df[df['INSTRUMENT'].isin(['OPTIDX', 'OPTSTK'])].copy()
-        
-        # Clean and process data
-        options_df['EXPIRY_DT'] = pd.to_datetime(options_df['EXPIRY_DT'], format='%d-%b-%Y')
-        options_df['date'] = date
-        
-        # Rename columns for database
-        options_df = options_df.rename(columns={
-            'SYMBOL': 'symbol',
-            'EXPIRY_DT': 'expiry_date',
-            'STRIKE_PR': 'strike_price',
-            'OPTION_TYP': 'option_type',
-            'OPEN': 'open',
-            'HIGH': 'high',
-            'LOW': 'low',
-            'CLOSE': 'close',
-            'SETTLE_PR': 'settle_price',
-            'CONTRACTS': 'contracts',
-            'VAL_INLAKH': 'value_in_lakh',
-            'OPEN_INT': 'open_interest',
-            'CHG_IN_OI': 'change_in_oi'
-        })
-        
-        # Add LTP (using close price as proxy)
-        options_df['ltp'] = options_df['close']
-        
-        # Select relevant columns
-        columns = ['date', 'symbol', 'expiry_date', 'strike_price', 'option_type',
-                  'open', 'high', 'low', 'close', 'ltp', 'settle_price',
-                  'contracts', 'value_in_lakh', 'open_interest', 'change_in_oi']
-        
-        return options_df[columns]
+        """Filter & normalize options rows from a bhav copy of EITHER NSE format.
+
+        Auto-detects the legacy format (INSTRUMENT/EXPIRY_DT/…) vs the UDiFF format
+        (FinInstrmTp/XpryDt/…, used from 2024-07-08) by column presence and maps both
+        to the same target schema (_OUT_COLUMNS).
+        """
+        is_udiff = 'FinInstrmTp' in df.columns or 'TckrSymb' in df.columns
+        if is_udiff:
+            # UDiFF: index/stock OPTIONS only (IDO=index option, STO=stock option).
+            options_df = df[df['FinInstrmTp'].isin(['IDO', 'STO'])].copy()
+            options_df['XpryDt'] = pd.to_datetime(options_df['XpryDt'])  # ISO yyyy-mm-dd
+            options_df['date'] = date
+            options_df = options_df.rename(columns={
+                'TckrSymb': 'symbol', 'XpryDt': 'expiry_date', 'StrkPric': 'strike_price',
+                'OptnTp': 'option_type', 'OpnPric': 'open', 'HghPric': 'high',
+                'LwPric': 'low', 'ClsPric': 'close', 'SttlmPric': 'settle_price',
+                'TtlTradgVol': 'contracts', 'TtlTrfVal': 'value_in_lakh',
+                'OpnIntrst': 'open_interest', 'ChngInOpnIntrst': 'change_in_oi',
+            })
+            if 'LastPric' in df.columns:
+                options_df['ltp'] = options_df['LastPric']
+            else:
+                options_df['ltp'] = options_df['close']
+        else:
+            # Legacy format (before 2024-07-08).
+            options_df = df[df['INSTRUMENT'].isin(['OPTIDX', 'OPTSTK'])].copy()
+            options_df['EXPIRY_DT'] = pd.to_datetime(options_df['EXPIRY_DT'], format='%d-%b-%Y')
+            options_df['date'] = date
+            options_df = options_df.rename(columns={
+                'SYMBOL': 'symbol', 'EXPIRY_DT': 'expiry_date', 'STRIKE_PR': 'strike_price',
+                'OPTION_TYP': 'option_type', 'OPEN': 'open', 'HIGH': 'high', 'LOW': 'low',
+                'CLOSE': 'close', 'SETTLE_PR': 'settle_price', 'CONTRACTS': 'contracts',
+                'VAL_INLAKH': 'value_in_lakh', 'OPEN_INT': 'open_interest',
+                'CHG_IN_OI': 'change_in_oi',
+            })
+            options_df['ltp'] = options_df['close']
+
+        # Fill any columns the source lacks, then return the normalized schema.
+        for col in self._OUT_COLUMNS:
+            if col not in options_df.columns:
+                options_df[col] = None
+        return options_df[self._OUT_COLUMNS]
+
+    # Target futures schema (match core.database.futures_data payload; no strike/right).
+    _FUT_OUT_COLUMNS = ['date', 'symbol', 'expiry_date', 'open', 'high', 'low', 'close',
+                        'settle_price', 'contracts', 'value_in_lakh', 'open_interest',
+                        'change_in_oi']
+
+    def process_futures_data(self, df: pd.DataFrame, date: datetime) -> pd.DataFrame:
+        """Filter & normalize index/stock FUTURES rows from a bhav copy of EITHER format.
+
+        Mirrors ``process_options_data`` but keeps futures instrument types (IDF=index
+        future, STF=stock future; legacy FUTIDX/FUTSTK) and drops strike/option-type.
+        """
+        is_udiff = 'FinInstrmTp' in df.columns or 'TckrSymb' in df.columns
+        if is_udiff:
+            fut_df = df[df['FinInstrmTp'].isin(['IDF', 'STF'])].copy()
+            fut_df['XpryDt'] = pd.to_datetime(fut_df['XpryDt'])
+            fut_df['date'] = date
+            fut_df = fut_df.rename(columns={
+                'TckrSymb': 'symbol', 'XpryDt': 'expiry_date', 'OpnPric': 'open',
+                'HghPric': 'high', 'LwPric': 'low', 'ClsPric': 'close',
+                'SttlmPric': 'settle_price', 'TtlTradgVol': 'contracts',
+                'TtlTrfVal': 'value_in_lakh', 'OpnIntrst': 'open_interest',
+                'ChngInOpnIntrst': 'change_in_oi',
+            })
+        else:
+            fut_df = df[df['INSTRUMENT'].isin(['FUTIDX', 'FUTSTK'])].copy()
+            fut_df['EXPIRY_DT'] = pd.to_datetime(fut_df['EXPIRY_DT'], format='%d-%b-%Y')
+            fut_df['date'] = date
+            fut_df = fut_df.rename(columns={
+                'SYMBOL': 'symbol', 'EXPIRY_DT': 'expiry_date', 'OPEN': 'open',
+                'HIGH': 'high', 'LOW': 'low', 'CLOSE': 'close', 'SETTLE_PR': 'settle_price',
+                'CONTRACTS': 'contracts', 'VAL_INLAKH': 'value_in_lakh',
+                'OPEN_INT': 'open_interest', 'CHG_IN_OI': 'change_in_oi',
+            })
+
+        for col in self._FUT_OUT_COLUMNS:
+            if col not in fut_df.columns:
+                fut_df[col] = None
+        return fut_df[self._FUT_OUT_COLUMNS]
     
     def save_to_database(self, df: pd.DataFrame):
         """Save processed data to SQLite database"""

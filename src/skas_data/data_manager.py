@@ -13,14 +13,177 @@ class SkasData:
     Unified interface for managing stock data.
     Orchestrates storage and data providers to ensure data availability.
     """
-    def __init__(self, provider: Optional[DataProvider] = None, storage: Optional[StorageBackend] = None, cache_only: bool = False, **kwargs):
+    def __init__(self, provider: Optional[DataProvider] = None, storage: Optional[StorageBackend] = None, cache_only: bool = False, options_db_path: Optional[str] = None, **kwargs):
         self.storage = storage or StorageBackend()
         self.cache_only = cache_only
-        
+        self._options_db_path = options_db_path  # defaults to settings.database.path lazily
+        self._options = None  # lazily-built DatabaseManager for the NSE options store
+
         if self.cache_only:
             self.provider = None
         else:
             self.provider = provider or KiteProvider(**kwargs)
+
+    # ------------------------------------------------------------------ options
+    def _options_store(self):
+        """Lazily open the NSE options DuckDB store (separate from the equity cache)."""
+        if self._options is None:
+            from .core.database import DatabaseManager
+            from .config.settings import get_settings
+            path = self._options_db_path or get_settings().database.path
+            self._options = DatabaseManager(path)
+        return self._options
+
+    def get_option_chain(self, underlying: str, on_date: date, expiry: Optional[date] = None) -> pd.DataFrame:
+        """Option chain for an index/underlying on a date (optionally a single expiry)."""
+        return self._options_store().get_option_chain(underlying, on_date, expiry=expiry)
+
+    def get_option_series(self, underlying: str, expiry: date, strike: float, option_type: str,
+                          start_date: Optional[date] = None, end_date: Optional[date] = None) -> pd.DataFrame:
+        """Daily OHLC/settle/OI series for one option contract."""
+        return self._options_store().get_option_series(
+            underlying, expiry, strike, option_type, start_date=start_date, end_date=end_date)
+
+    def list_option_expiries(self, underlying: str, on_date: Optional[date] = None) -> List[date]:
+        """Distinct expiries cached for an underlying (that traded on ``on_date`` if given)."""
+        return self._options_store().list_option_expiries(underlying, on_date=on_date)
+
+    def list_option_underlyings(self) -> List[str]:
+        """Underlyings (NIFTY, BANKNIFTY, …) present in the options cache."""
+        return self._options_store().get_symbols_with_data()
+
+    def options_coverage(self, underlying: str) -> Dict[str, Any]:
+        """Coverage summary (date range, record/trading-day counts) for an underlying."""
+        return self._options_store().options_coverage(underlying)
+
+    def refresh_options(self, underlyings: List[str], start_date: date, end_date: date,
+                        instruments: Optional[List[str]] = None,
+                        pause_seconds: float = 0.0) -> Dict[str, Any]:
+        """Download NSE F&O bhavcopy for a date range and upsert option rows for the
+        given underlyings. Bhavcopy is a public NSE download — this works without a
+        Kite login (even in cache_only mode). Returns a per-status summary.
+        """
+        from datetime import timedelta
+        from .nse_options_data_collector import NSEOptionsDataCollector
+        store = self._options_store()
+        collector = NSEOptionsDataCollector(store.db_path)
+        wanted = {u.upper() for u in underlyings}
+        instruments = instruments or ["OPTIDX"]
+        days = saved_rows = 0
+        errors: List[str] = []
+        d = start_date
+        while d <= end_date:
+            if d.weekday() < 5:  # skip weekends
+                try:
+                    raw = collector.download_bhav_copy(d)
+                    if raw is not None:
+                        proc = collector.process_options_data(raw, d)
+                        proc = proc[proc["symbol"].str.upper().isin(wanted)]
+                        if len(proc):
+                            saved_rows += store.save_options(proc)
+                            days += 1
+                except Exception as e:  # keep going across the range
+                    errors.append(f"{d}: {e}")
+                if pause_seconds:
+                    import time
+                    time.sleep(pause_seconds)
+            d += timedelta(days=1)
+        return {"underlyings": sorted(wanted), "days_saved": days,
+                "rows_saved": saved_rows, "errors": errors}
+
+    # ----------------------------------------------------------------- futures
+    def get_future_series(self, underlying: str, expiry: Optional[date] = None,
+                          start_date: Optional[date] = None, end_date: Optional[date] = None) -> pd.DataFrame:
+        """Daily OHLC/settle/OI series for an index/stock future. Without ``expiry`` this
+        returns the front-month continuous series (nearest not-yet-expired contract per day)."""
+        return self._options_store().get_future_series(
+            underlying, expiry=expiry, start_date=start_date, end_date=end_date)
+
+    def list_future_underlyings(self) -> List[str]:
+        """Underlyings (NIFTY, BANKNIFTY, …) present in the futures cache."""
+        return self._options_store().list_future_underlyings()
+
+    def list_future_expiries(self, underlying: str, on_date: Optional[date] = None) -> List[date]:
+        """Distinct futures expiries cached for an underlying (trading on ``on_date`` if given)."""
+        return self._options_store().list_future_expiries(underlying, on_date=on_date)
+
+    def futures_coverage(self, underlying: str) -> Dict[str, Any]:
+        """Coverage summary (date range, record/trading-day counts) for a futures underlying."""
+        return self._options_store().futures_coverage(underlying)
+
+    def refresh_futures(self, underlyings: List[str], start_date: date, end_date: date,
+                        instruments: Optional[List[str]] = None,
+                        pause_seconds: float = 0.0) -> Dict[str, Any]:
+        """Download NSE F&O bhavcopy for a date range and upsert FUTURES rows for the
+        given underlyings. Like ``refresh_options`` this uses the public bhavcopy
+        download, so it works without a Kite login (even in cache_only mode).
+        """
+        from .nse_options_data_collector import NSEOptionsDataCollector
+        store = self._options_store()
+        collector = NSEOptionsDataCollector(store.db_path)
+        wanted = {u.upper() for u in underlyings}
+        days = saved_rows = 0
+        errors: List[str] = []
+        d = start_date
+        while d <= end_date:
+            if d.weekday() < 5:  # skip weekends
+                try:
+                    raw = collector.download_bhav_copy(d)
+                    if raw is not None:
+                        proc = collector.process_futures_data(raw, d)
+                        proc = proc[proc["symbol"].str.upper().isin(wanted)]
+                        if len(proc):
+                            saved_rows += store.save_futures(proc)
+                            days += 1
+                except Exception as e:  # keep going across the range
+                    errors.append(f"{d}: {e}")
+                if pause_seconds:
+                    import time
+                    time.sleep(pause_seconds)
+            d += timedelta(days=1)
+        return {"underlyings": sorted(wanted), "days_saved": days,
+                "rows_saved": saved_rows, "errors": errors}
+
+    # ------------------------------------------------------------- MCX commodities
+    def _nearest_future(self, name: str, exchange: str = "MCX") -> Optional[Dict[str, Any]]:
+        """The nearest not-yet-expired futures contract for ``name`` (e.g. GOLD) on ``exchange``."""
+        insts = self.provider._instruments(exchange)  # KiteProvider per-exchange cache
+        today = date.today()
+        futs = [i for i in insts
+                if i.get("instrument_type") == "FUT" and (i.get("name") or "").upper() == name.upper()]
+        active = sorted((i for i in futs if i.get("expiry") and i["expiry"] >= today),
+                        key=lambda i: i["expiry"])
+        if active:
+            return active[0]
+        return sorted(futs, key=lambda i: i.get("expiry") or today)[-1] if futs else None
+
+    def fetch_gold_futures(self, start_date: date, end_date: date, symbol: str = "GOLD",
+                           store_as: str = "GOLD", continuous: bool = True,
+                           exchange: str = "MCX") -> pd.DataFrame:
+        """Fetch the MCX GOLD futures daily series (continuous by default) and cache it in
+        the equity store under ``store_as`` so the platform's spot provider can read it as
+        an ordinary 'stock' series. Requires a live Kite session (not cache_only)."""
+        if self.cache_only or not self.provider:
+            raise RuntimeError("fetch_gold_futures requires a live session (cache_only can't fetch)")
+        inst = self._nearest_future(symbol, exchange)
+        if inst is None:
+            raise RuntimeError(f"No {symbol} futures contract found on {exchange}")
+        try:
+            df = self.provider.fetch_historical(
+                inst["tradingsymbol"], start_date, end_date, interval="day",
+                asset_type="stock", exchange=exchange, continuous=continuous)
+        except Exception:
+            # Continuous stitching can be unsupported for some tokens — fall back to the
+            # single front-month contract's own history.
+            df = self.provider.fetch_historical(
+                inst["tradingsymbol"], start_date, end_date, interval="day",
+                asset_type="stock", exchange=exchange, continuous=False)
+        if df is None or len(df) == 0:
+            return df
+        df = df.copy()
+        df["symbol"] = store_as.upper()
+        self.storage.save_prices(df, asset_type="stock")
+        return df
 
     def login(self, request_token: str, api_secret: Optional[str] = None, api_key: Optional[str] = None) -> str:
         """
