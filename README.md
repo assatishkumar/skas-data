@@ -158,3 +158,9 @@ pip install -e ".[dev]"
 # Run tests
 pytest
 ```
+
+## Configuration
+
+Copy `config/config.example.yaml` to `config/config.yaml` (untracked) and fill in the
+Kite `api_key` / `api_secret`, or set `NSE_KITE_API_KEY` / `NSE_KITE_API_SECRET` in the
+environment — the environment outranks the file. Never commit `config/config.yaml`.

@@ -273,6 +273,14 @@ class Settings:
         if log_file := os.getenv("NSE_LOG_FILE"):
             self.logging.file_path = log_file
         
+        # Kite credentials (2026-09-22): the environment outranks the file, so config/config.yaml
+        # can stay UNTRACKED — a key pair once lived in this repository's history (rotated since)
+        # and the repository is public.
+        if kite_key := os.getenv("NSE_KITE_API_KEY"):
+            self.kite.api_key = kite_key
+        if kite_secret := os.getenv("NSE_KITE_API_SECRET"):
+            self.kite.api_secret = kite_secret
+
         # API overrides
         if api_host := os.getenv("NSE_API_HOST"):
             self.api.host = api_host
