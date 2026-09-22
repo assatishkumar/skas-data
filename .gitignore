@@ -150,3 +150,6 @@ Thumbs.db
 data/*.db
 nse_options.db
 .kite_session.json
+
+# credentials live here locally, never in git (public repository)
+config/config.yaml

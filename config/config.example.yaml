@@ -1,4 +1,7 @@
 # NSE Options Data Management Configuration
+#
+# Copy to config/config.yaml (untracked) and fill in the Kite pair — or set
+# NSE_KITE_API_KEY / NSE_KITE_API_SECRET in the environment, which outrank the file.
 
 # Default configuration
 default:
@@ -12,8 +15,8 @@ default:
 
   # Kite API settings
   kite:
-    api_key: "***REMOVED***"
-    api_secret: "***REMOVED***"
+    api_key: ""
+    api_secret: ""
 
   # Download settings
   download:
